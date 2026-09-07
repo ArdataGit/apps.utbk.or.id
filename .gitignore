@@ -1,0 +1,57 @@
+# =========================
+# Laravel Dependencies & Storage
+# =========================
+/node_modules
+/vendor
+storage/
+/storage/
+public/storage
+
+# =========================
+# Environment & Sensitive Files
+# =========================
+.env
+.env.*
+*.env*
+!*.env.example
+captcha.txt
+*.key
+*.pem
+*.cert
+*.crt
+
+# =========================
+# Backups, Archives & Uploads
+# =========================
+archive.zip
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.sql
+*.bak
+*bak*
+upload/
+/upload/
+
+# =========================
+# Cache & Temporary Files
+# =========================
+*.tmp
+*.swp
+*.log
+error_log
+.DS_Store
+Thumbs.db
+.htaccessaaa
+.phpunit.result.cache
+/bootstrap/cache/*.php
+
+# =========================
+# Build Files
+# =========================
+/public/hot
+/public/build
+dist/
+build/
