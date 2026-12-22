@@ -114,13 +114,141 @@ class UserController extends Controller
     }
 
 
-    public function belipaketall()
+    protected function buildSmartPaketQuery(?string $search, $kategori_id)
+    {
+        $query = PaketMst::with(['kategori_r', 'fitur_r', 'paket_dtl_r']);
+        if ($kategori_id) {
+            $query->where('fk_paket_kategori', $kategori_id);
+        }
+
+        $search = trim((string) $search);
+        if ($search === '') {
+            return $query->orderBy('created_at', 'desc');
+        }
+
+        $synonyms = [
+            'smas' => ['SMAS', 'SMA Swasta', 'Masuk SMA Swasta'],
+            'sman' => ['SMAN', 'SMA Negeri', 'Masuk SMA Negeri'],
+            'smkn' => ['SMKN', 'SMK Negeri', 'Masuk SMK Negeri'],
+            'smks' => ['SMKS', 'SMK Swasta', 'Masuk SMK Swasta'],
+            'smk' => ['SMK', 'SMK Negeri', 'SMK Swasta'],
+            'sma' => ['SMA', 'SMA Negeri', 'SMA Swasta'],
+            'man' => ['MAN', 'Madrasah Aliyah Negeri'],
+            'binus' => ['BINUS', 'Bina Nusantara'],
+            'unpad' => ['UNPAD', 'Padjadjaran', 'Padjajaran'],
+            'padjadjaran' => ['Padjadjaran', 'Padjajaran', 'UNPAD'],
+            'unhan' => ['UNHAN', 'Pertahanan'],
+            'uii' => ['UII', 'Islam Indonesia'],
+            'ums' => ['UMS', 'Muhammadiyah Surakarta'],
+            'unissula' => ['UNISSULA', 'UNISULA', 'Sultan Agung'],
+            'unisula' => ['UNISULA', 'UNISSULA', 'Sultan Agung'],
+            'ubaya' => ['UBAYA', 'Universitas Surabaya'],
+            'ukwms' => ['UKWMS', 'Widyamandala', 'Widya Mandala'],
+            'smakbo' => ['SMAKBO', 'SMAK - SMK BOGOR', 'SMAK'],
+            'tel-u' => ['Telkom', 'Tel-U'],
+            'telkom' => ['Telkom', 'Tel-U'],
+            'astratech' => ['ASTRAtech', 'Astra', 'Politeknik'],
+            'astra' => ['Astra', 'Politeknik'],
+            'tbs' => ['TBS', 'Bakat Skolastik'],
+            'garuda' => ['Garuda', 'Bakat Skolastik', 'LPDP'],
+            'lpdp' => ['LPDP', 'Bakat Skolastik'],
+            'taruna' => ['Taruna', 'SMA Negeri', 'SMA Swasta'],
+            'kedinasan' => ['Kedinasan', 'STAN', 'IPDN', 'STIS', 'Poltek'],
+            'dikdin' => ['Kedinasan', 'STAN', 'IPDN', 'STIS', 'Poltek'],
+            'fk' => ['Kedokteran', 'Dokter'],
+            'fkg' => ['Kedokteran Gigi', 'Dokter Gigi'],
+            'ui' => ['UI', 'Universitas Indonesia', 'SIMAK UI'],
+            'itb' => ['ITB', 'Institut Teknologi Bandung'],
+            'ugm' => ['UGM', 'Gadjah Mada'],
+            'ipb' => ['IPB', 'Institut Pertanian Bogor'],
+            'its' => ['ITS', 'Sepuluh Nopember'],
+            'unair' => ['UNAIR', 'Airlangga'],
+            'undip' => ['UNDIP', 'Diponegoro'],
+            'ub' => ['UB', 'Brawijaya', 'UNIBRAW'],
+            'uns' => ['UNS', 'Sebelas Maret'],
+        ];
+
+        $rawWords = array_values(array_filter(preg_split('/\s+/', strtolower($search))));
+
+        // Layer 1: All tokens match (each token expanded with its familiar synonyms)
+        $strictQuery = (clone $query);
+        foreach ($rawWords as $w) {
+            $terms = $synonyms[$w] ?? [$w];
+            $strictQuery->where(function ($q) use ($terms) {
+                foreach ($terms as $t) {
+                    $q->orWhere('judul', 'like', '%' . $t . '%');
+                }
+            });
+        }
+        if ((clone $strictQuery)->exists()) {
+            return $strictQuery->orderBy('created_at', 'desc');
+        }
+
+        // Layer 2: Broad OR match across expanded synonyms & non-stopword tokens (in judul or kategori)
+        $stopwords = ['masuk', 'soal', 'tes', 'paket', 'ujian', 'seleksi', 'dan', 'atau', 'universitas', 'sekolah', 'plus', 'kota'];
+        $expandedTerms = [];
+        foreach ($rawWords as $w) {
+            if (isset($synonyms[$w])) {
+                foreach ($synonyms[$w] as $t) {
+                    $expandedTerms[] = $t;
+                }
+            } elseif (!in_array($w, $stopwords) && strlen($w) >= 2) {
+                $expandedTerms[] = $w;
+            }
+        }
+        $expandedTerms = array_values(array_unique($expandedTerms));
+
+        if (!empty($expandedTerms)) {
+            $broadQuery = (clone $query)->where(function ($q) use ($expandedTerms) {
+                foreach ($expandedTerms as $t) {
+                    $q->orWhere('judul', 'like', '%' . $t . '%')
+                      ->orWhereHas('kategori_r', function ($kq) use ($t) {
+                          $kq->where('judul', 'like', '%' . $t . '%');
+                      });
+                }
+            });
+            if ((clone $broadQuery)->exists()) {
+                return $broadQuery->orderBy('created_at', 'desc');
+            }
+        }
+
+        // Layer 3: Similarity scoring fallback (similar_text & token overlap)
+        $searchNorm = strtolower(implode(' ', !empty($expandedTerms) ? $expandedTerms : $rawWords));
+        $candidates = (clone $query)->get(['id', 'judul']);
+        $scored = [];
+        foreach ($candidates as $item) {
+            $titleLower = strtolower($item->judul);
+            $pct = 0.0;
+            similar_text($searchNorm, $titleLower, $pct);
+            $fullPct = 0.0;
+            similar_text(strtolower($search), $titleLower, $fullPct);
+            $best = max($pct, $fullPct);
+            foreach ($rawWords as $w) {
+                if (strlen($w) >= 3 && strpos($titleLower, substr($w, 0, 3)) !== false) {
+                    $best += 15;
+                }
+            }
+            $scored[$item->id] = $best;
+        }
+        arsort($scored);
+        $topIds = array_slice(array_keys($scored), 0, 12);
+        if (!empty($topIds)) {
+            $idsStr = implode(',', array_map('intval', $topIds));
+            return (clone $query)->whereIn('id', $topIds)->orderByRaw("FIELD(id, $idsStr)");
+        }
+
+        return $query->orderBy('created_at', 'desc');
+    }
+
+    public function belipaketall(Request $request)
     {
         $menu = "allpaket";
         $submenu = "";
-        $paket = PaketMst::with(['kategori_r', 'fitur_r', 'paket_dtl_r'])
-            ->orderBy('created_at', 'desc')
-            ->paginate(12);
+        $search = $request->get('search');
+        $kategori_id = $request->get('kategori_id');
+        $paket = $this->buildSmartPaketQuery($search, $kategori_id)
+            ->paginate(12)
+            ->appends($request->query());
         $prioritas = ['Perguruan Tinggi', 'Paket Masuk Perguruan Tinggi', 'Jurusan', 'Paket Jurusan'];
         $kategori = \App\Models\PaketKategori::orderBy('judul')->get()
             ->sortBy(function($k) use ($prioritas) {
@@ -137,20 +265,7 @@ class UserController extends Controller
         $search = $request->get('search');
         $kategori_id = $request->get('kategori_id');
 
-        $query = PaketMst::with(['kategori_r', 'fitur_r', 'paket_dtl_r']);
-
-        if ($search) {
-            $keywords = array_filter(explode(' ', trim($search)));
-            foreach ($keywords as $word) {
-                $query->where('judul', 'like', '%' . $word . '%');
-            }
-        }
-
-        if ($kategori_id) {
-            $query->where('fk_paket_kategori', $kategori_id);
-        }
-
-        $paket = $query->orderBy('created_at', 'desc')->paginate(12);
+        $paket = $this->buildSmartPaketQuery($search, $kategori_id)->paginate(12);
 
         if (request()->ajax()) {
             $html       = view('user._paket_list_kategori', compact('paket'))->render();
@@ -165,7 +280,7 @@ class UserController extends Controller
             ]);
         }
 
-        return view('user._paket_list_kategori', compact('paket'));
+        return $this->belipaketall($request);
     }
 
 
@@ -294,7 +409,11 @@ class UserController extends Controller
     }
     public function belipaketsubktg($id)
     {
-        $id = Crypt::decrypt($id);
+        try {
+            $id = Crypt::decrypt($id);
+        } catch (\Exception $e) {
+            // fallback plain ID
+        }
         $menu = "belipaketktg";
         $submenu = "";
         $kategori = PaketKategori::findOrFail($id);
@@ -324,7 +443,11 @@ class UserController extends Controller
     }
     public function paketsayasubktg($id)
     {
-        $id = Crypt::decrypt($id);
+        try {
+            $id = Crypt::decrypt($id);
+        } catch (\Exception $e) {
+            // fallback plain ID
+        }
         $menu = "paketsayaktg";
         $submenu = "";
         $kategori = PaketKategori::findOrFail($id);
@@ -340,7 +463,11 @@ class UserController extends Controller
     }
     public function belipaket($id)
     {
-        $id = Crypt::decrypt($id);
+        try {
+            $id = Crypt::decrypt($id);
+        } catch (\Exception $e) {
+            // fallback plain ID
+        }
         $menu = "belipaketktg";
         $submenu = "";
         $subkategori = PaketSubkategori::find($id);

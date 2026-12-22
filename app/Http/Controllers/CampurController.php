@@ -108,9 +108,12 @@ public function storeregister(Request $request)
 
         DB::commit();
 
+        $intended = session()->pull('url.intended', url('/home'));
+
         return response()->json([
-            'status'  => true,
-            'message' => 'Registrasi berhasil. Mengalihkan...'
+            'status'   => true,
+            'message'  => 'Registrasi berhasil. Mengalihkan...',
+            'redirect' => $intended
         ]);
 
     } catch (\Throwable $e) {

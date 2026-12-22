@@ -918,7 +918,7 @@ Route::get('/api/user-activity/stats', [ProfilController::class, 'getActivitySta
     
 });
 
-    Route::middleware(['throttle:60,1', 'throttle.subnet:15,1'])->group(function () {
+    Route::middleware([IsUser::class, 'throttle:60,1', 'throttle.subnet:15,1'])->group(function () {
         Route::get('allpaket', [App\Http\Controllers\UserController::class, 'belipaketall']);
         Route::get('allpaket/search', [App\Http\Controllers\UserController::class, 'searchPaketAll'])->name('searchPaketAll');
         Route::get('belipaketktg', [App\Http\Controllers\UserController::class, 'belipaketktg']);

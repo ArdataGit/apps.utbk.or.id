@@ -15,6 +15,9 @@ use Carbon\Carbon;
 use Kavist\RajaOngkir\Facades\RajaOngkir;
 use Auth;
 use Illuminate\Support\Facades\Response;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class PaymentController extends Controller
 {
@@ -379,100 +382,135 @@ class PaymentController extends Controller
     }
 
     public function createordertripay(Request $request){
-    $idpaket = Crypt::decrypt($request->idpaket);
-    // $ceksudahbeli = Transaksi::where('fk_paket_mst',$idpaket)->where('status',1)->where('fk_user_id',Auth::id())->first();
-    // if($ceksudahbeli){
-    // return response()->json([
-    // 'status' => false,
-    // 'message' => 'Paket sudah dibeli'
-    // ]);
-    // dd('Error');
-    // }
-    if($request->idpromo){
-        $idpromo = Crypt::decrypt($request->idpromo);
-        $cekkode = KodePotongan::find($idpromo);
-    }else{
-        $cekkode = null;
-    }
-    $paket = PaketMst::findOrFail($idpaket);
-    $total = $paket->harga;
-    if($cekkode){
-        $fkpromo = $cekkode->id;
-        if($cekkode->tipe==2){
-            $potongan = $paket->harga * $cekkode->jumlah / 100;
-        }else{
-            $potongan = $cekkode->jumlah;
+        try {
+            $idpaket = Crypt::decrypt($request->idpaket);
+        } catch (\Exception $e) {
+            $idpaket = $request->idpaket;
         }
-        $total = $paket->harga - $potongan;
-        if($total<20000){
-            $total = 20000;
-        }else{
-            $total = $total;
+
+        if (!$idpaket) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Parameter paket tidak valid.'
+            ]);
         }
-    }else{
-        $fkpromo = null;
-    }
-    $apiKey = $this->tripay_apikey;
-    $privateKey = $this->tripay_privatekey;
-    $merchantCode = $this->tripay_kodemerchant;
-    $tripay_isproduction = $this->tripay_isproduction;
-    $merchantRef = 'Tri-'.time();
-    $amount = $total;
-    $channel = $request->channel;
-   
-    if($tripay_isproduction){
-        $linkcreate = "https://tripay.co.id/api/transaction/create";
-    }else{
-        $linkcreate = "https://tripay.co.id/api-sandbox/transaction/create";
-    }
-      
-    $data = [
-        'method' => $channel,
-        'merchant_ref' => $merchantRef,
-        'amount' => $amount,
-        'customer_name' => Auth::user()->name ?: '-',
-        'customer_email' => Auth::user()->email ?: '-',
-        'customer_phone' => Auth::user()->no_wa ?: '-',
-        'order_items' => [
-            [
-                'sku' => 'PK-'.$paket->id,
-                'name' => $paket->judul,
-                'price' => $amount,
-                'quantity' => 1,
-                'product_url' => $request->urlpaket,
-                'image_url' => asset($paket->banner),
-            ]
-        ],
-        'return_url' => url('pembelian'),
-        'expired_time' => (time() + (24 * 60 * 60)), // 24 jam
-        'signature' => hash_hmac('sha256', $merchantCode.$merchantRef.$amount, $privateKey)
-    ];
-   
-    $curl = curl_init();
-   
-    curl_setopt_array($curl, [
-        CURLOPT_FRESH_CONNECT => true,
-        CURLOPT_URL => $linkcreate,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_HEADER => false,
-        CURLOPT_HTTPHEADER => ['Authorization: Bearer '.$apiKey],
-        CURLOPT_FAILONERROR => false,
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => http_build_query($data),
-        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4
-    ]);
-   
-    $response = curl_exec($curl);
-    $error = curl_error($curl);
-   
-    curl_close($curl);
-   
-    if($error){
-        echo $error;
-    }else{
-        $ret = json_decode($response);
+
+        $paket = PaketMst::find($idpaket);
+        if (!$paket) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Paket tidak ditemukan.'
+            ]);
+        }
+
+        $channel = $request->channel;
+        if (!$channel) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Silakan pilih metode pembayaran terlebih dahulu.'
+            ]);
+        }
+
+        if($request->idpromo){
+            try {
+                $idpromo = Crypt::decrypt($request->idpromo);
+            } catch (\Exception $e) {
+                $idpromo = $request->idpromo;
+            }
+            $cekkode = KodePotongan::find($idpromo);
+        }else{
+            $cekkode = null;
+        }
+
+        $total = $paket->harga;
+        if($cekkode){
+            $fkpromo = $cekkode->id;
+            if($cekkode->tipe==2){
+                $potongan = $paket->harga * $cekkode->jumlah / 100;
+            }else{
+                $potongan = $cekkode->jumlah;
+            }
+            $total = $paket->harga - $potongan;
+            if($total<20000){
+                $total = 20000;
+            }else{
+                $total = $total;
+            }
+        }else{
+            $fkpromo = null;
+        }
+
+        $apiKey = $this->tripay_apikey;
+        $privateKey = $this->tripay_privatekey;
+        $merchantCode = $this->tripay_kodemerchant;
+        $tripay_isproduction = $this->tripay_isproduction;
+        $merchantRef = 'Tri-'.time();
+        $amount = $total;
        
-        if($ret->success){
+        if($tripay_isproduction){
+            $linkcreate = "https://tripay.co.id/api/transaction/create";
+        }else{
+            $linkcreate = "https://tripay.co.id/api-sandbox/transaction/create";
+        }
+          
+        $data = [
+            'method' => $channel,
+            'merchant_ref' => $merchantRef,
+            'amount' => $amount,
+            'customer_name' => Auth::user()->name ?: '-',
+            'customer_email' => Auth::user()->email ?: '-',
+            'customer_phone' => Auth::user()->no_wa ?: '-',
+            'order_items' => [
+                [
+                    'sku' => 'PK-'.$paket->id,
+                    'name' => $paket->judul,
+                    'price' => $amount,
+                    'quantity' => 1,
+                    'product_url' => $request->urlpaket ?: url('pembelian'),
+                    'image_url' => asset($paket->banner),
+                ]
+            ],
+            'return_url' => url('pembelian'),
+            'expired_time' => (time() + (24 * 60 * 60)), // 24 jam
+            'signature' => hash_hmac('sha256', $merchantCode.$merchantRef.$amount, $privateKey)
+        ];
+       
+        $curl = curl_init();
+       
+        curl_setopt_array($curl, [
+            CURLOPT_FRESH_CONNECT => true,
+            CURLOPT_URL => $linkcreate,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HEADER => false,
+            CURLOPT_HTTPHEADER => ['Authorization: Bearer '.$apiKey],
+            CURLOPT_FAILONERROR => false,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => http_build_query($data),
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_TIMEOUT => 30
+        ]);
+       
+        $response = curl_exec($curl);
+        $error = curl_error($curl);
+       
+        curl_close($curl);
+       
+        if($error){
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal terhubung ke gateway pembayaran: ' . $error
+            ]);
+        }
+
+        $ret = json_decode($response);
+        if (!$ret) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Respon gateway pembayaran tidak valid.'
+            ]);
+        }
+
+        if(!empty($ret->success)){
             $ref = $ret->data->reference;
             $url_checkout = $ret->data->checkout_url;
             $responcreate['payment_url'] = $url_checkout;
@@ -491,50 +529,45 @@ class PaymentController extends Controller
             $responcreate['expired'] = Carbon::now()->addMinutes(1440)->toDateTimeString();
             $now = Carbon::now();
 
-                if ($paket->satuan_masa_aktif === 'unlimited') {
-                    $aktifSampai = null;
-                } else {
-                    switch ($paket->satuan_masa_aktif) {
-
-                        case 'hari':
-                            $aktifSampai = $now->copy()->addDays($paket->masa_aktif);
-                            break;
-
-                        case 'bulan':
-                            $aktifSampai = $now->copy()->addMonths($paket->masa_aktif);
-                            break;
-
-                        case 'tahun':
-                            $aktifSampai = $now->copy()->addYears($paket->masa_aktif);
-                            break;
-
-                        case 'jam':
-                            $aktifSampai = $now->copy()->addHours($paket->masa_aktif);
-                            break;
-
-                        default:
-                            $aktifSampai = $now->copy()->addMonths(1);
-                            break;
-                    }
+            if ($paket->satuan_masa_aktif === 'unlimited') {
+                $aktifSampai = null;
+            } else {
+                switch ($paket->satuan_masa_aktif) {
+                    case 'hari':
+                        $aktifSampai = $now->copy()->addDays($paket->masa_aktif);
+                        break;
+                    case 'bulan':
+                        $aktifSampai = $now->copy()->addMonths($paket->masa_aktif);
+                        break;
+                    case 'tahun':
+                        $aktifSampai = $now->copy()->addYears($paket->masa_aktif);
+                        break;
+                    case 'jam':
+                        $aktifSampai = $now->copy()->addHours($paket->masa_aktif);
+                        break;
+                    default:
+                        $aktifSampai = $now->copy()->addMonths(1);
+                        break;
                 }
+            }
 
-                $responcreate['aktif_sampai'] = $aktifSampai
-                    ? $aktifSampai->toDateTimeString()
-                    : null;
-          	$responcreate['created_by'] = Auth::id();
+            $responcreate['aktif_sampai'] = $aktifSampai
+                ? $aktifSampai->toDateTimeString()
+                : null;
+            $responcreate['created_by'] = Auth::id();
             $responcreate['created_at'] = Carbon::now()->toDateTimeString();
             $responcreate['updated_by'] = Auth::id();
             $responcreate['updated_at'] = Carbon::now()->toDateTimeString();
             $responcreate['affiliate_user_id'] = Auth::user()->affiliate_from_user_id;
-          // Set default commission value
+
             $affiliateCommissionAmount = 0;
             $affiliateCommissionType = null;
             $affiliateId = Auth::user()->affiliate_from_user_id;
             if ($affiliateId) {
                 $affiliateUser = User::find($affiliateId);
                 if ($affiliateUser && $affiliateUser->affiliate_status == 'active') {
-                    $affiliateCommissionType = $affiliateUser->affiliate_type; // percent or fixed
-                    $affiliateCommissionValue = $affiliateUser->affiliate_commission; // number
+                    $affiliateCommissionType = $affiliateUser->affiliate_type;
+                    $affiliateCommissionValue = $affiliateUser->affiliate_commission;
                     if ($affiliateCommissionType == 'percent') {
                         $affiliateCommissionAmount = ($total * $affiliateCommissionValue) / 100;
                     } else {
@@ -542,13 +575,12 @@ class PaymentController extends Controller
                     }
                 }
             }
-            // Isi data ke transaksi
+
             $responcreate['affiliate_user_id'] = $affiliateId;
             $responcreate['affiliate_commission_amount'] = $affiliateCommissionAmount;
             $responcreate['affiliate_commission_type'] = $affiliateCommissionType;
             $createdata = Transaksi::create($responcreate);
             if($createdata){
-              
                 logActivity(
                     'Buat Order',
                     'Membeli paket "' . $paket->judul . '" dengan total Rp '
@@ -567,11 +599,12 @@ class PaymentController extends Controller
                 ]);
             }
         }else{
-            echo $response;
+            return response()->json([
+                'success' => false,
+                'message' => $ret->message ?? 'Metode pembayaran sedang tidak dapat digunakan, silakan pilih metode lain.'
+            ]);
         }
     }
-    // dd(json_decode($response));
-}
 
     public function detailbayar($id)
     {
@@ -781,6 +814,27 @@ class PaymentController extends Controller
         $invoiceId = $data->merchant_ref;
         $tripayReference = $data->reference;
         $status = strtoupper((string) $data->status);
+
+        // Forwarding webhook ke Neura jika transaksi berasal dari neura.utbk.or.id
+        if (!Str::startsWith($invoiceId, 'Tri-') || Str::startsWith($invoiceId, ['CRH-', 'NEURA-', 'LIVE-'])) {
+            try {
+                $neuraResponse = Http::withHeaders([
+                    'X-Callback-Signature' => (string) $callbackSignature,
+                    'X-Callback-Event' => (string) $request->server('HTTP_X_CALLBACK_EVENT'),
+                    'Content-Type' => 'application/json',
+                ])->timeout(15)->withBody($json, 'application/json')->post('https://neura.utbk.or.id/tripay/callback');
+
+                Log::info('Tripay Callback forwarded to Neura: ' . $invoiceId . ' | Response: ' . $neuraResponse->body());
+
+                return Response::json(json_decode($neuraResponse->body(), true) ?: ['success' => true], $neuraResponse->status());
+            } catch (\Throwable $e) {
+                Log::error('Tripay Callback forwarding to Neura failed: ' . $e->getMessage());
+                return Response::json([
+                    'success' => false,
+                    'message' => 'Failed to forward callback to Neura: ' . $e->getMessage()
+                ], 500);
+            }
+        }
 
         if ($data->is_closed_payment === 1) {
             $invoice = Transaksi::where('merchant_order_id', $invoiceId)

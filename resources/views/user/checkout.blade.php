@@ -357,7 +357,7 @@
 
                                     <button id="btn-beli-duitku"
                                             class="btn btn-primary btn-block mt-3">
-                                        Beli Paket
+                                        <i class="fas fa-lock me-2"></i> Lanjutkan Pembayaran
                                     </button>
 
                                 </div>
@@ -578,6 +578,19 @@ $(document).ready(function () {
                             });
                         }
 
+                    },
+
+                    error: function (xhr, status, error) {
+                        let errMsg = "Terjadi gangguan koneksi atau server saat memproses checkout.";
+                        if (xhr.responseJSON && xhr.responseJSON.message) {
+                            errMsg = xhr.responseJSON.message;
+                        } else if (xhr.status === 502) {
+                            errMsg = "Server sedang mengalami lonjakan beban (502 Bad Gateway), mohon coba sesaat lagi.";
+                        }
+                        Swal.fire({
+                            html: errMsg,
+                            icon: "error"
+                        });
                     },
 
                     complete: function () {
